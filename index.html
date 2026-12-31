@@ -734,7 +734,7 @@ function undo(){
 /* ---------- 端末をつないで遊ぶ ----------
    部屋を作った端末(ホスト)だけがゲームを進め、いまの状態を全員に配る。ほかの端末は打った答えを送るだけ。
    端末どうしはWebRTC(PeerJS)で直接つながる。外のサーバーは、最初に相手を見つける時だけ使う */
-const VER='1',PRE='gorenbomber-v2-',NET=!window.claude; // Claudeのページの中では外と通信できないので出さない
+const VER='2',PRE='gorenbomber-v2-',NET=!window.claude; // Claudeのページの中では外と通信できないので出さない
 const sess={get(k){try{return JSON.parse(sessionStorage.getItem(k))}catch{}},set(k,v){try{v==null?sessionStorage.removeItem(k):sessionStorage.setItem(k,JSON.stringify(v))}catch{}}};
 let role=null,net=null,R=null,link='',netMsg='',code='',K={},tx='',txk='',sentTx='',txAt=0,qr='',job=0,askLeave=false;
 const me={id:'',sec:sess.get('gb-id')||Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>x.toString(36)).join(''),nm:store.get('gb-name')||'',w:false};sess.set('gb-id',me.sec);
@@ -801,7 +801,10 @@ function act(sec,m){
   if(m.k==='bye')return drop(sec);
   if(m.k==='seat')return sit(q,!!m.w);
   if(!S?.ps.some(p=>p.id===q.id))return; // 観戦の人は、ここから先の操作はできない
-  if(m.k==='skip')return skip();
+  if(m.k==='skip')return m.t===S.t?skip():0;
+  if(m.k==='go'){ // 点火・つぎへ・もう一回・つづける。同時に押されても1つしか進まないよう、押した時の画面と同じかを確かめる
+    if(document.hidden||m.rnd!==S.rnd||m.ph!==(S.pause?'pause':S.ph)||!S.pause&&performance.now()-stAt<400)return;
+    const a=S.pause?'pause':{ready:'fire',round:'next',final:'start'}[S.ph];if(a)DO[a]();return}
   const turn=S.ph==='play'&&!S.pause&&S.ps[S.turn].id===q.id&&!S.ps[S.turn].bot;
   if(m.k==='ans'&&turn&&m.r===S.rnd&&m.gn===S.gn&&typeof m.x==='string')answer(m.x);
   if(m.k==='tx'&&turn&&typeof m.x==='string'){setTx(clip(m.x,16));net?.send({k:'tx',x:tx},sec)}
@@ -813,7 +816,7 @@ function drop(sec){const id=K[sec],q=R?.mem.find(m=>m.id===id);if(!q)return;cons
 const purge=()=>{R.mem=R.mem.filter(m=>m.on)};
 let savedAt=0,savedK='';
 function push(){
-  if(role!=='host'||!R)return;R.c={mode:cfg.mode,lv:cfg.lv,sec:cfg.sec,g:cfg.g};
+  if(role!=='host'||!R)return;R.hid=document.hidden;R.c={mode:cfg.mode,lv:cfg.lv,sec:cfg.sec,g:cfg.g};
   net?.send({k:'st',v:VER,R,S:S&&(S.ph==='ready'?{...S,t:''}:S),hit:G?.hit||[],none:!!G?.none});
   const k=S?S.ph+txKey():'';if(k!==savedK||performance.now()-savedAt>800){savedK=k;keep()}
 }
@@ -823,7 +826,7 @@ setInterval(push,1000);
 
 /* 参加・観戦側。届いた内容は、形と長さを確かめてから使う */
 const int=(x,a,b)=>Math.min(b,Math.max(a,Math.round(+x)||0)),txt=(x,n)=>String(x??'').slice(0,n),oneOf=(x,l)=>l.includes(x)?x:l[0],arr=(x,n)=>(Array.isArray(x)?x:[]).slice(0,n);
-const cleanR=r=>({code,bots:int(r?.bots,0,5),mem:arr(r?.mem,30).map(m=>({id:txt(m?.id,8),nm:clip(m?.nm,8),w:!!m?.w,on:!!m?.on,h:!!m?.h})),c:{mode:oneOf(r?.c?.mode,['co','sv']),lv:int(r?.c?.lv,1,3),sec:int(r?.c?.sec,1,999),g:oneOf(r?.c?.g,Object.keys(GENRE))}});
+const cleanR=r=>({code,bots:int(r?.bots,0,5),hid:!!r?.hid,mem:arr(r?.mem,30).map(m=>({id:txt(m?.id,8),nm:clip(m?.nm,8),w:!!m?.w,on:!!m?.on,h:!!m?.h})),c:{mode:oneOf(r?.c?.mode,['co','sv']),lv:int(r?.c?.lv,1,3),sec:int(r?.c?.sec,1,999),g:oneOf(r?.c?.g,Object.keys(GENRE))}});
 function cleanS(s){
   const ps=arr(s.ps,5).map(p=>({id:txt(p?.id,8),nm:clip(p?.nm,8),bot:!!p?.bot,off:!!p?.off,ok:int(p?.ok,0,999),life:int(p?.life,0,LIVES)})),n=ps.length-1,f=s.fx||{},r=s.res;
   return {ps,ph:oneOf(s.ph,['ready','count','play','round','final','empty']),mode:oneOf(s.mode,['co','sv']),lv:int(s.lv,1,3),g:s.g,sec:int(s.sec,1,999),inp:'type',need:int(s.need,1,20),turn:int(s.turn,0,n),rnd:int(s.rnd,0,9999),score:int(s.score,-9999,99999),clears:int(s.clears,0,ROUNDS),over:!!s.over,pause:!!s.pause,
@@ -855,6 +858,10 @@ function react(p,s){ // 状態の変わり目で音を鳴らす
   if(p.fx.n!==s.fx.n)s.fx.k==='ok'?sfx.ok(s.gn):s.fx.k==='dup'?sfx.dup():s.fx.k==='near'?sfx.pass():s.fx.k==='ng'&&sfx.ng();
   if(s.ph==='play'&&(p.turn!==s.turn||p.ph!=='play')&&mine())sfx.turn();
 }
+// 参加側から次へ進める(プレイヤーだけ)
+const canGo=()=>role!=='join'||seat()&&!R?.hid;
+let st='',stAt=0; // いまの画面になった時刻。切りかわった直後の押しまちがいを防ぐ
+function go(){if(!S||!canGo()||link!=='ok'||performance.now()-stAt<(S.pause?250:700))return;sfx.tap();net?.act({k:'go',ph:S.pause?'pause':S.ph,rnd:S.rnd})}
 function leave(msg){job++;net?.close();role=net=R=S=G=null;link=qr='';askLeave=false;netMsg=msg||'';sess.set('gb-net',null);clearAns();document.activeElement?.blur?.();render()}
 // いま打っている文字を、ほかの端末にも見せる
 const txKey=()=>S?[S.rnd,S.gn,S.fx.n].join():'';
@@ -862,10 +869,10 @@ function setTx(x){tx=x;txk=txKey();if(S?.ph==='play'&&!S.pause)render()}
 function relay(n){const x=clip(cur(),16);if(x===sentTx||n-txAt<150)return;sentTx=x;txAt=n;role==='host'?net?.send({k:'tx',x}):net?.act({k:'tx',x})}
 
 /* 部屋の画面 */
-const hb=(h,t='ホストが進めるのを待っています')=>role==='join'?`<p class="say">${t}</p>`:h;
+const hb=(h,host='',t='プレイヤーが進めるのを待っています')=>canGo()?h+(role==='join'?'':host):`<p class="say">${R?.hid?'ホストの端末でゲームの画面が閉じています。開くまでお待ちください':t}</p>`;
 const backLabel=()=>role==='host'?'部屋にもどる':'設定にもどる';
 function strip(){ // 観戦欄と、つながりの様子
-  const e=$('#wt'),w=role&&R?R.mem.filter(m=>m.w||S&&!S.ps.some(p=>p.id===m.id)):[],i=w.some(m=>m.id===me.id),bad=role&&R&&link!=='ok';
+  const e=$('#wt'),w=role&&R?R.mem.filter(m=>m.w||S&&!S.ps.some(p=>p.id===m.id)):[],i=w.some(m=>m.id===me.id),bad=role&&R&&link!=='ok';if(st!==(st=S?S.ph+S.rnd+S.pause:''))stAt=performance.now();
   e.hidden=!(bad||S&&w.length);const h=(bad?`<b class="bad">${role==='host'?'通信サーバーにつなぎ直しています(つながっている人とは遊べます)':'つなぎ直しています…'}</b>`:'')+(S&&w.length?`<b>${i?'観戦中':'観戦'}</b><span>${w.map(m=>esc(m.nm)+(m.id===me.id?'(あなた)':'')).join('、')}</span>`:'');
   if(!e.hidden)put('#wt',h);
 }
@@ -924,8 +931,8 @@ function dock(){
   const on=typing(),d=$('#dock');d.hidden=!on;if(!on){phase='';return}
   const p=S?.ps[S.turn],k=!S?'lobby':S.pause?'pause':S.ph,play=k==='play'||k==='count',join=role==='join';
   if(k!==phase){phase=k;phAt=performance.now()}
-  const ph=play?(!mine()&&(role||p.bot)?`${p.nm}の番(先に打ってOK)`:role?'あなたの答え':`${p.nm}さんの答え`):join?'始まったらここに打つ':'送信キーでも進めます';if(hint!==ph){hint=ph;view()}
-  const l=play?'答える':join?'待機中':k==='pause'?'つづける':k==='ready'?'点火':k==='final'?'もう一回':k==='empty'?(role?'部屋へ':'設定へ'):S.over?'結果へ':'つぎへ',b=$('#b-ans');if(b.textContent!==l)b.textContent=l;
+  const ph=play?(!mine()&&(role||p.bot)?`${p.nm}の番(先に打ってOK)`:role?'あなたの答え':`${p.nm}さんの答え`):join&&(!S||!canGo()||k==='empty')?(S?'つぎの問題を待っています':'始まったらここに打つ'):'送信キーでも進めます';if(hint!==ph){hint=ph;view()}
+  const l=play?'答える':join&&(!S||!canGo()||k==='empty')?'待機中':k==='pause'?'つづける':k==='ready'?'点火':k==='final'?'もう一回':k==='empty'?(role?'部屋へ':'設定へ'):S.over?'結果へ':'つぎへ',b=$('#b-ans');if(b.textContent!==l)b.textContent=l;
   d.className=(play?'tm ':'')+(k==='play'&&mine()?'mine':'');
   hold();
 }
@@ -960,25 +967,25 @@ ${net1?'':sets(n)}  <div><label>音</label><div class="seg">${['なし','効果�
   <section class="how"><div class="wrap"><div><h2>5連(協力)</h2><p>順番に1つずつ、全員が同じ数だけ答えたらクリア。3人なら6個(2個ずつ)、4人なら8個(2個ずつ)、5人なら5個(1個ずつ)。パスはできません。全5問です。</p></div>
   <div><h2>サバイバル</h2><p>正解すると爆弾が次の人へ。いつ爆発するかは誰にもわかりません。ハート3つを最後まで守った人の勝ち。</p></div>
   <div><h2>入力がおかしいとき</h2><p>1問遊んでから設定に戻って押すと、キーボードの動きの記録が出ます。その画面を送ってください。記録はこの端末の外には送られません。</p><button type="button" id="b-log" style="color:var(--ink)" data-a="log">入力の記録を${showLog?'かくす':'見る'}</button>${showLog?`<pre id="logs">${esc([navigator.userAgent.replace(/^Mozilla.5.0 /,''),self===top?'単独':'枠の中',...LOG].join('\n'))}</pre>`:''}</div>
-  ${NET?'<div><h2>端末をつないで</h2><p>1人が「部屋を作る」を押し、ほかの人は部屋番号かQRコードで入ります。ホストの端末がゲームを進めるので、画面を閉じないでください。プレイヤーは5人まで、観戦は途中からでも入れます。</p></div>':''}
+  ${NET?'<div><h2>端末をつないで</h2><p>1人が「部屋を作る」を押し、ほかの人は部屋番号かQRコードで入ります。「点火」や「つぎへ」は、プレイヤーなら誰でも押せます。ホストの端末がゲームを動かすので、画面を閉じないでください。プレイヤーは5人まで、観戦は途中からでも入れます。</p></div>':''}
   <div><h2>入力で答える</h2><p>自分の番に答えを打つだけ。正しければ、送信しなくても自動で正解になります。漢字、ひらがな、ローマ字のどれでもOKです。入力欄は、ゲーム中ずっと開いたままです。</p></div>
   <div><h2>同じお題は出ません</h2><p>一度出たお題は、リセットするまで出ません。見覚えのあるお題なら、最初の答えが出る前に「次のお題へ」で取りかえられます。</p></div>
   <div><h2>声で答える</h2><p>大きな声で答え、みんなが認めたら「正解！」を押します。押しまちがいは1つ戻せます。</p></div>
   <small>テレビ番組とは関係のない、オリジナルのお題で作ったゲームです。${NET?'端末をつないだ時は、名前と答えが同じ部屋の人に届きます。それ以外は、この端末にだけ残ります。':'通信はせず、名前と設定はこの端末にだけ残ります。'}</small></div></section>`);
 }
 function empty(){
-  paint('empty',`${bar(S.rnd?head():'')}<main class="res rays">${bomb('safe')}<h2>お題を全部出しきりました！</h2><p>この設定で、まだ出ていないお題はありません。<br>リセットすると、また全部のお題が出ます。</p>${hb(`<button class="go" id="b-more" data-a="reset">リセットしてつづける</button>${S.rnd?'<button id="b-fin" data-a="finish">ここまでの結果を見る</button>':''}<button class="line" data-a="home" id="b-home">${backLabel()}</button>`)}</main>`);
+  paint('empty',`${bar(S.rnd?head():'')}<main class="res rays">${bomb('safe')}<h2>お題を全部出しきりました！</h2><p>この設定で、まだ出ていないお題はありません。<br>リセットすると、また全部のお題が出ます。</p>${role==='join'?'<p class="say">ホストが選ぶのを待っています</p>':`<button class="go" id="b-more" data-a="reset">リセットしてつづける</button>${S.rnd?'<button id="b-fin" data-a="finish">ここまでの結果を見る</button>':''}<button class="line" data-a="home" id="b-home">${backLabel()}</button>`}</main>`);
 }
 function ready(){
   const p=S.ps[S.turn];
-  paint('ready'+S.rnd,`${bar(head())}<main class="res rays">${sprite(S.turn,'wow').replace('<svg','<svg style="width:min(40vw,170px)"')}<h2>${esc(p.nm)}さんから始まります</h2><p>順番：${Array.from({length:S.ps.length},(_,k)=>S.ps[(S.turn+k)%S.ps.length]).filter(live).map(q=>esc(q.nm)).join(' → ')}</p>${hb(`<button class="go" id="b-fire" data-a="fire">お題を見て点火</button><button class="line" data-a="home" id="b-home">${backLabel()}</button>`,'ホストの点火を待っています')}</main>`);
+  paint('ready'+S.rnd,`${bar(head())}<main class="res rays">${sprite(S.turn,'wow').replace('<svg','<svg style="width:min(40vw,170px)"')}<h2>${esc(p.nm)}さんから始まります</h2><p>順番：${Array.from({length:S.ps.length},(_,k)=>S.ps[(S.turn+k)%S.ps.length]).filter(live).map(q=>esc(q.nm)).join(' → ')}</p>${hb(`<button class="go" id="b-fire" data-a="fire">お題を見て点火</button>`,`<button class="line" data-a="home" id="b-home">${backLabel()}</button>`,'プレイヤーの点火を待っています')}</main>`);
 }
 const hearts=p=>S.mode==='sv'?`<i class="hearts">${[1,2,3].map(k=>heart(p.life>=k)).join('')}</i>`:'';
 const puts=new WeakMap();
 function put(s,h){const e=$(s);if(e&&puts.get(e)!==h){e.innerHTML=h;puts.set(e,h)}}
 function play(){
   const key='play'+S.rnd,voice=S.inp==='voice';
-  if(S.pause)return paint('pause',`${bar(head())}<main class="res rays">${bomb('safe')}<h2>一時停止中</h2>${hb(`<button class="go" id="b-resume" data-a="pause">つづける</button><button class="line" data-a="home" id="b-home">やめて${backLabel()}</button>`,'ホストが再開するのを待っています')}</main>`);
+  if(S.pause)return paint('pause',`${bar(head())}<main class="res rays">${bomb('safe')}<h2>一時停止中</h2>${hb(`<button class="go" id="b-resume" data-a="pause">つづける</button>`,`<button class="line" data-a="home" id="b-home">やめて${backLabel()}</button>`)}</main>`);
   if(scr!==key){
     paint(key,`<div id="pb">${bar('',true)}</div><div class="topic"><h2 id="tp"></h2><span class="big clock" id="ck"></span></div><div class="rays" id="st" style="flex:1;display:flex;flex-direction:column"><div class="turns" id="tn"></div>
     <div class="play" id="pl"><p class="say" id="say" role="status"></p><button id="b-skip" data-a="skip">次のお題へ(前にやったお題のとき)</button>${voice?'<button class="go yes" id="b-yes" data-a="yes">正解！</button>':''}</div>
@@ -1007,7 +1014,7 @@ function final(){
   const co=S.mode==='co',ps=S.ps.map((p,i)=>({...p,i})).sort((a,b)=>co?b.ok-a.ok:b.life-a.life||b.ok-a.ok),c=S.clears;
   const rk=['見習い爆弾処理班','見習い爆弾処理班','そこそこ爆弾処理班','なかなか爆弾処理班','腕利き爆弾処理班','伝説の爆弾処理班'][c];
   paint('final',`${bar('')}<main class="res rays">${bomb(co&&c<3?'worry':'safe')}<h2>${co?rk:`${esc(ps[0].nm)}さんの勝ち！`}</h2>${co?`<p class="big" style="font-size:44px">${S.score}点</p><p>${ROUNDS}問中${c}問クリア</p>`:''}
-  <ol class="rank">${ps.map((p,k)=>`<li>${sprite(p.i,k?'':'happy')}${esc(p.nm)}<b>${co?'':p.life>0?'生き残り　':'脱落　'}正解${p.ok}</b></li>`).join('')}</ol><div class="row" style="justify-content:center">${hb(`<button class="go" id="b-again" data-a="start">もう一回</button><button data-a="home" id="b-home">${backLabel()}</button>`)}</div></main>`);
+  <ol class="rank">${ps.map((p,k)=>`<li>${sprite(p.i,k?'':'happy')}${esc(p.nm)}<b>${co?'':p.life>0?'生き残り　':'脱落　'}正解${p.ok}</b></li>`).join('')}</ol><div class="row" style="justify-content:center">${hb(`<button class="go" id="b-again" data-a="start">もう一回</button>`,`<button data-a="home" id="b-home">${backLabel()}</button>`)}</div></main>`);
 }
 let tk=0,drawn=0;
 let lastKey=0;document.addEventListener('input',()=>{lastKey=performance.now()});
@@ -1036,7 +1043,7 @@ const DO={
     setTimeout(()=>{testMsg=ac?.state==='running'?'いま音を鳴らしました。聞こえないときは、端末の「メディア音量」を上げ、マナーモードとイヤホン(Bluetooth)の接続を確かめてください。':'ブラウザーが音を止めています。もう一度「音をテスト」を押すか、Chrome・Safariで開き直してください。';const t=$('#tmsg');if(t){t.textContent=testMsg;lastHTML=''}},500)},
   mute(b){snd=(snd+2)%3;store.set('gb-snd3',snd);b.textContent=SND[snd];if(snd)sfx.tap()},
   start(){start()},
-  skip(){role==='join'?net?.act({k:'skip'}):skip()},
+  skip(){role==='join'?net?.act({k:'skip',t:S?.t}):skip()},
   reset(b){if(b.id==='b-reset'&&!askReset){askReset=true;return render()}askReset=false;used=new Set();store.set('gb-used',[]);if(S)G.none=false,round();else render()},
   finish(){S.over=true;S.ph='final';render()},
   fire(){S.ph='count';G.none=false;seen();sfx.fire();render()},
@@ -1053,8 +1060,10 @@ const DO={
   cdel(){if(R.bots)R.bots--;render()},
   async share(){const u=url(),m=$('#smsg');try{if(navigator.share)return await navigator.share({title:'5連ボンバー',text:`5連ボンバーの部屋 ${code}`,url:u});await navigator.clipboard.writeText(u);m.textContent='コピーしました：'+u}catch(e){if(e.name!=='AbortError')m.textContent='このリンクを送ってください：'+u}}
 };
+const GO=['fire','next','start','pause'];
 const GUEST=['set','vol','test','mute','log','skip','quit','sit','bot','add','del','make','enter']; // 参加側で使えるボタン
-app.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b&&!b.disabled&&(role!=='join'||GUEST.includes(b.dataset.a))){if(!['yes','fire','mute','undo','vol','test','skip'].includes(b.dataset.a))sfx.tap();DO[b.dataset.a]?.(b)}});
+app.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b&&!b.disabled&&role&&GO.includes(b.dataset.a)&&S&&(role==='join'||!S.pause&&b.dataset.a!=='pause'&&performance.now()-stAt<700)){if(role==='join')go();return}
+  if(b&&!b.disabled&&(role!=='join'||GUEST.includes(b.dataset.a))){if(!['yes','fire','mute','undo','vol','test','skip'].includes(b.dataset.a))sfx.tap();DO[b.dataset.a]?.(b)}});
 const ANDROID=/Android/.test(navigator.userAgent);
 let comp=false,enterFix=false,compEnd=0,typedAt=0,typed='',due=0,sentAt=0;
 /* 入力の決まり:変換中の入力欄には、プログラムから一切さわらない。
@@ -1112,10 +1121,10 @@ const LOG=[];
 function note(m){const i=$('#ans');LOG.push(`${(performance.now()/1000).toFixed(2)} ${m} 欄「${i.value.slice(-24)}」今「${cur()}」${comp?'変換中':''}${document.activeElement===i?'':' 外れ'}`);if(LOG.length>90)LOG.shift()}
 function submitAns(x=cur()){
   if(!typing())return; sentAt=performance.now();
-  if(role==='join'&&(link!=='ok'||!S||S.pause||S.ph!=='play'&&S.ph!=='count')){if(link==='ok')clearAns();return hold()} // 進めるのはホストだけ
+  if(role==='join'&&(link!=='ok'||!S||!S.pause&&S.ph==='empty')){if(link==='ok')clearAns();return hold()}
   if(S.pause||S.ph!=='play'&&S.ph!=='count'){ // 爆発の直後などに押した送信で、結果を飛ばさないよう少し待つ
-    if(sentAt-phAt<(S.ph==='round'||S.ph==='final'?1200:400))return hold();
-    clearAns();if(role&&S.ph==='empty')return DO.home();const a=S.pause?'pause':{ready:'fire',round:'next',final:'start',empty:'home'}[S.ph];if(a!=='fire')sfx.tap();return DO[a]()}
+    if(sentAt-phAt<(role||S.ph==='round'||S.ph==='final'?1200:400))return hold();
+    clearAns();if(role==='join'){go();return hold()}if(role&&S.ph==='empty')return DO.home();const a=S.pause?'pause':{ready:'fire',round:'next',final:'start',empty:'home'}[S.ph];if(a!=='fire')sfx.tap();return DO[a]()}
   if(!x)return hold();
   if(S.ph==='play'&&mine()){
     if(judge(TOPICS[G.topic],x,G.hit).k==='near'){typed=x;answer(x);return hold()} // おしい時は消さずに直せるようにする
@@ -1145,7 +1154,7 @@ document.addEventListener('compositionstart',e=>{if(e.target.id!=='ans')return;i
 document.addEventListener('input',e=>{if(e.target.id!=='ans')return;
   const nt=performance.now();if(nt-lastIn>900&&old&&e.target.value.startsWith(old))base=old.length;lastIn=nt;old=e.target.value; // 手が止まった所を区切りにする
   // 答え終わった文字まで1文字ずつ消していったら、そこまで縮める。いきなり短くなったら、キーボード側が前の文字を捨てたということ
-  const v=e.target.value;if(ghost&&v&&v!==ghost&&ghost.startsWith(v))ghost=len-v.length===1?v:'';if(v)len=v.length;
+  const v=e.target.value;if(ghost&&v&&v!==ghost&&ghost.startsWith(v))ghost=len-v.length===1?v:'';if(ghost.length>1&&v.length===1&&len>1&&cut1(v)===v)ghost='';if(v)len=v.length;
   if(e.isComposing)comp=true;else if(/^(insertText|deleteContent)/.test(e.inputType||''))comp=false;
   view();note(e.inputType||'input');requestAnimationFrame(()=>{wipe();view()})});
 const fixed=()=>setTimeout(()=>{if(comp||!typing())return;const x=cur();
@@ -1189,7 +1198,7 @@ document.addEventListener('keydown',e=>{
   else if(t?.id!=='ans'&&(e.key.length===1&&e.key!==' '||e.key==='Process'))$('#ans')?.focus({preventScroll:true});
 });
 app.addEventListener('input',e=>{const i=e.target.dataset.i;if(i!=null){cfg.ps[i].nm=e.target.value;store.set('gb-setup',cfg)}if(e.target.id==='mynm')me.nm=clip(e.target.value,8);if(e.target.id==='rcode')codeIn=e.target.value});
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&role!=='join'&&S&&(S.ph==='play'||S.ph==='count')&&!S.pause){S.pause=true;render()}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&role!=='join'&&S&&(S.ph==='play'||S.ph==='count')&&!S.pause){S.pause=true;render()}else if(role==='host')render()});
 
 /* 新しい版が出たときも、遊んでいた続きから */
 const boot=d=>{
